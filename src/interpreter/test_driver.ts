@@ -388,7 +388,8 @@ export class Test {
 
     // Nodes taking part in a rolling upgrade: forward/backward nodes are rolled
     // in order (n1, n2, ...), random nodes are picked at random. The driver
-    // waits until every one of them got rolled before verifying.
+    // waits until every one of them got rolled before verifying. Once a
+    // forward/backward node reached its last image, it is crashed normally.
     const rollingUpgrade = this.conf.rollingUpgrade ?? {};
     const rollingNodes =
       this.containers && this.conf.crashInterval && !this.conf.crashHard
@@ -430,7 +431,8 @@ export class Test {
           await container.restartAndWipeData();
         } else if (rollingNodes.includes(victimName)) {
           if (!(await container.rollImage())) {
-            console.log(`No more images to roll ${victimName} to`);
+            // already on its last image, so crash it normally
+            await container.restart();
           }
           rolledNodes.add(victimName);
         } else {
