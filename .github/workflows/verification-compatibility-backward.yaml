@@ -13,7 +13,8 @@ jobs:
       matrix:
         # Each released image below is run as a compatibility base against restate:main.
         releasedImage:
-          - restatedev/restate:1.7.2
+          - restatedev/restate:1.7.14
+          - restatedev/restate:1.8.1
     uses: ./.github/workflows/verification-compatibility.yaml
     secrets: inherit
     with:

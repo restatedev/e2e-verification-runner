@@ -39,7 +39,7 @@ on:
       releasedImage:
         description: "released restate image to use as the compatibility base (upgraded to/from ghcr.io/restatedev/restate:main)"
         required: false
-        default: "restatedev/restate:1.6.2"
+        default: "restatedev/restate:1.7.14"
         type: string
       restateLogFilter:
         description: "RESTATE_LOG_FILTER for the runtime nodes (e.g. restate=info)"
@@ -82,10 +82,19 @@ jobs:
           RESTATE_LOG_FILTER: ${{ inputs.restateLogFilter || 'restate=info' }}
         run: ./scripts/run-verification.sh
 
+      # Artifact names must be unique per run and may not contain ':' or '/'.
+      - name: Compute artifact name
+        id: artifact
+        if: always()
+        env:
+          RELEASED_IMAGE: ${{ inputs.releasedImage }}
+          MODE: ${{ inputs.mode }}
+        run: echo "name=verification-compatibility-log-${MODE}-$(echo "${RELEASED_IMAGE}" | tr ':/' '--')" >> "$GITHUB_OUTPUT"
+
       - name: Upload verification log
         if: always()
         uses: actions/upload-artifact@v4.6.2
         with:
-          name: verification-compatibility-log
+          name: ${{ steps.artifact.outputs.name }}
           path: logs/
           retention-days: 14
