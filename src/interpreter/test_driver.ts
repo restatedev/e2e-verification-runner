@@ -386,6 +386,20 @@ export class Test {
 
     console.log("Generating ...");
 
+    // Nodes taking part in a rolling upgrade: forward/backward nodes are rolled
+    // in order (n1, n2, ...), random nodes are picked at random. The driver
+    // waits until every one of them got rolled before verifying.
+    const rollingUpgrade = this.conf.rollingUpgrade ?? {};
+    const rollingNodes =
+      this.containers && this.conf.crashInterval && !this.conf.crashHard
+        ? Object.keys(rollingUpgrade).sort()
+        : [];
+    const orderedNodes = rollingNodes.filter(
+      (n) => rollingUpgrade[n] !== "random",
+    );
+    const rolledNodes = new Set<string>();
+    let killRestateFailed = false;
+
     const killRestate = async () => {
       if (!this.containers) {
         return;
@@ -406,17 +420,19 @@ export class Test {
           break;
         }
         let container;
-        const victim = Math.floor(Math.random() * 3) % 3;
-        const victimName = `n${victim + 1}`; // servers are named n1, n2, n3...
+        // the next forward/backward node still to roll, otherwise a random one
+        const victimName =
+          orderedNodes.find((n) => !rolledNodes.has(n)) ??
+          `n${Math.floor(Math.random() * 3) + 1}`; // servers are named n1, n2, n3...
         container = this.containers.container(victimName);
         console.log("Killing restate: " + victimName);
         if (crashHard) {
           await container.restartAndWipeData();
-        } else if (
-          this.conf.rollingUpgrade &&
-          victimName in this.conf.rollingUpgrade
-        ) {
-          await container.rollImage();
+        } else if (rollingNodes.includes(victimName)) {
+          if (!(await container.rollImage())) {
+            console.log(`No more images to roll ${victimName} to`);
+          }
+          rolledNodes.add(victimName);
         } else {
           await container.restart();
         }
@@ -431,7 +447,10 @@ export class Test {
       }
     };
 
-    killRestate().catch(console.error);
+    killRestate().catch((e) => {
+      console.error(e);
+      killRestateFailed = true;
+    });
 
     if (this.conf.kafka && this.containers) {
       await this.sendViaKafka(this.conf.kafka, this.containers);
@@ -439,8 +458,21 @@ export class Test {
       await this.sendViaIngress(ingressUrls);
     }
 
-    this.status = TestStatus.VALIDATING;
     console.log("Done generating");
+
+    while (rolledNodes.size < rollingNodes.length) {
+      if (killRestateFailed) {
+        throw new Error(
+          `Rolling upgrade failed; rolled only [${[...rolledNodes]}] of [${rollingNodes}]`,
+        );
+      }
+      console.log(
+        `Waiting for rolling upgrade; rolled [${[...rolledNodes]}] of [${rollingNodes}]`,
+      );
+      await sleep(5 * 1000);
+    }
+
+    this.status = TestStatus.VALIDATING;
 
     const expected = this.stateTracker.getStates();
     const numInterpreters = this.conf.keys;

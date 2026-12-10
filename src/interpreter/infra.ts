@@ -144,7 +144,10 @@ class ConfiguredContainer implements Container {
 
   constructor(
     private readonly spec: ContainerSpec,
-    private readonly restContainers: [string, GenericContainer][],
+    // all images this container can run, ordered from old to new
+    private readonly versions: [string, GenericContainer][],
+    // index into `versions` of the image currently running
+    private current: number,
     private started: StartedTestContainer | undefined,
     private readonly mode: "none" | "forward" | "backward" | "random",
     private readonly logStream?: WriteStream,
@@ -260,30 +263,29 @@ class ConfiguredContainer implements Container {
     if (this.started === undefined) {
       throw new Error("Container not started");
     }
-    let next: [string, GenericContainer] | undefined = undefined;
+    let next: number;
     switch (this.mode) {
-      case "forward": {
-        next = this.restContainers.shift();
+      case "forward":
+        next = this.current + 1;
         break;
-      }
-      case "backward": {
-        next = this.restContainers.pop();
+      case "backward":
+        next = this.current - 1;
         break;
-      }
       case "random": {
-        const index = Math.floor(Math.random() * this.restContainers.length);
-        next = this.restContainers[index];
+        // one version up or down; at either end only one direction is left
+        const step = Math.random() < 0.5 ? -1 : 1;
+        next = this.versions[this.current + step]
+          ? this.current + step
+          : this.current - step;
         break;
       }
-      case "none": {
-        next = undefined;
-        break;
-      }
+      case "none":
+        return false;
     }
-    if (next === undefined) {
+    if (this.versions[next] === undefined) {
       return false;
     }
-    const [nextImage, nextContainer] = next;
+    const [nextImage, nextContainer] = this.versions[next];
     console.log(
       `Rolling upgrade ${this.name} to ${nextImage} (mode: ${this.mode})`,
     );
@@ -291,6 +293,7 @@ class ConfiguredContainer implements Container {
       remove: true,
     });
     this.started = await nextContainer.start();
+    this.current = next;
     return true;
   }
 
@@ -313,41 +316,38 @@ class ConfiguredContainer implements Container {
 }
 
 /**
- * Extract the upgrade policy for a container.
+ * Extract the upgrade policy for a container: the images it can run and the
+ * index of the one to start with.
  */
 function upgradePolicy(
   rollingUpgrade: TestConfigurationRollingUpgrade,
   spec: ContainerSpec,
-):
-  | { mode: "none"; image: string; images: string[] }
-  | { mode: "forward"; image: string; images: string[] }
-  | { mode: "backward"; image: string; images: string[] }
-  | { mode: "random"; image: string; images: string[] } {
+): {
+  mode: "none" | "forward" | "backward" | "random";
+  images: string[];
+  start: number;
+} {
   const mode = rollingUpgrade[spec.name];
   if (mode === undefined) {
-    return { mode: "none", image: spec.image, images: [] };
+    return { mode: "none", images: [spec.image], start: 0 };
   }
-  if (spec.images === undefined) {
+  const images = spec.images;
+  if (images === undefined) {
     throw new Error(
       `Container ${spec.name} has no images for rolling upgrade, but you specified a rolling upgrade test for this container.`,
     );
   }
   switch (mode) {
-    case "forward": {
-      return { mode: "forward", image: spec.images[0], images: spec.images };
-    }
-    case "backward": {
+    case "forward":
+      return { mode, images, start: 0 };
+    case "backward":
+      return { mode, images, start: images.length - 1 };
+    case "random":
       return {
-        mode: "backward",
-        image: spec.images[spec.images.length - 1],
-        images: spec.images,
+        mode,
+        images,
+        start: Math.floor(Math.random() * images.length),
       };
-    }
-    case "random": {
-      const index = Math.floor(Math.random() * spec.images.length);
-      const image = spec.images[index];
-      return { mode: "random", image, images: spec.images };
-    }
     default:
       throw new Error(`Unknown rolling upgrade mode: ${mode}`);
   }
@@ -402,7 +402,7 @@ class ConfiguredCluster implements Cluster {
     };
 
     const containerPromises = this.spec.containers.map(async (spec) => {
-      const { mode, image, images } = upgradePolicy(rollingUpgrade, spec);
+      const { mode, images, start } = upgradePolicy(rollingUpgrade, spec);
 
       const logStream = CONTAINER_LOGS_DIR
         ? createWriteStream(`${CONTAINER_LOGS_DIR}/${spec.name}.log`, {
@@ -471,18 +471,16 @@ class ConfiguredCluster implements Cluster {
         return c;
       };
 
-      const container = buildContainer(image);
+      const versions: [string, GenericContainer][] = images.map((image) => [
+        image,
+        buildContainer(image),
+      ]);
 
-      const restContainers: [string, GenericContainer][] = images.map(
-        (image) => {
-          return [image, buildContainer(image)];
-        },
-      );
-
-      const startedContainer = await container.start();
+      const startedContainer = await versions[start][1].start();
       return new ConfiguredContainer(
         spec,
-        restContainers,
+        versions,
+        start,
         startedContainer,
         mode,
         logStream,
